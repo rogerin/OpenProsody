@@ -1,21 +1,33 @@
 """FastAPI application and local REST contract."""
 
+import asyncio
+import logging
 import shutil
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from myvoice.audio import AudioProcessor
+from myvoice.avatar.body_limit import AvatarBodyLimitMiddleware
+from myvoice.avatar.media import AvatarMediaProcessor
+from myvoice.avatar.provider import create_avatar_provider
+from myvoice.avatar.router import create_avatar_router
+from myvoice.avatar.service import ASPECT_RATIOS, RESOLUTIONS, AvatarService
+from myvoice.avatar.store import AvatarStore
+from myvoice.avatar.worker import AvatarQueue, AvatarRunner
 from myvoice.config import Settings, ensure_private_directory
 from myvoice.deepseek import DeepSeekAdapter, RegionalAdaptationError
 from myvoice.engine import OmniVoiceEngine
@@ -23,6 +35,8 @@ from myvoice.lock import LocalProcessLock
 from myvoice.regional import NORTHEAST_STATES
 from myvoice.store import SQLiteStore
 from myvoice.worker import SynthesisQueue, SynthesisRunner
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class AdaptationRequest(BaseModel):
@@ -47,8 +61,15 @@ def create_app(
     audio_processor: AudioProcessor | None = None,
     engine: Any | None = None,
     synthesis_queue: Any | None = None,
+    avatar_provider: Any | None = None,
+    avatar_media: AvatarMediaProcessor | None = None,
+    avatar_queue: Any | None = None,
+    avatar_clock: Callable[[], datetime] | None = None,
+    avatar_cleanup_interval_seconds: float = 60,
 ) -> FastAPI:
     app_settings = settings or Settings.from_env()
+    if avatar_cleanup_interval_seconds <= 0:
+        raise ValueError("avatar_cleanup_interval_seconds deve ser positivo")
     ensure_private_directory(app_settings.data_dir)
     ensure_private_directory(app_settings.voices_dir)
     ensure_private_directory(app_settings.outputs_dir)
@@ -71,20 +92,108 @@ def create_app(
         output_dir=app_settings.outputs_dir,
     )
     queue = synthesis_queue or SynthesisQueue(store=store, runner=runner)
+    configured_avatar_provider = None
+    configured_avatar_queue = None
+    avatar_service = None
+    avatar_store = None
+    avatar_aspect_ratios = ("16:9",) if app_settings.avatar_provider == "longcat" else ASPECT_RATIOS
+    avatar_seed_supported = app_settings.avatar_provider != "longcat"
+    if app_settings.avatar_video_enabled:
+        ensure_private_directory(app_settings.avatar_inputs_dir)
+        ensure_private_directory(app_settings.avatar_outputs_dir)
+        avatar_store = AvatarStore(app_settings.database_path)
+        avatar_store.initialize()
+        configured_avatar_provider = avatar_provider or create_avatar_provider(app_settings)
+        configured_avatar_media = avatar_media or AvatarMediaProcessor(
+            max_image_bytes=app_settings.avatar_max_image_bytes,
+            max_audio_bytes=app_settings.avatar_max_audio_bytes,
+            max_audio_duration_seconds=app_settings.avatar_max_duration_seconds,
+        )
+        avatar_runner = AvatarRunner(
+            store=avatar_store,
+            provider=configured_avatar_provider,
+            output_dir=app_settings.avatar_outputs_dir,
+            timeout_seconds=app_settings.avatar_job_timeout_seconds,
+            poll_interval_seconds=app_settings.avatar_poll_interval_seconds,
+        )
+        configured_avatar_queue = avatar_queue or AvatarQueue(
+            store=avatar_store, runner=avatar_runner
+        )
+        avatar_service = AvatarService(
+            store=avatar_store,
+            media=configured_avatar_media,
+            queue=configured_avatar_queue,
+            provider_name=app_settings.avatar_provider,
+            inputs_dir=app_settings.avatar_inputs_dir,
+            outputs_dir=app_settings.avatar_outputs_dir,
+            max_active_jobs=app_settings.avatar_max_active_jobs,
+            retention_days=app_settings.avatar_retention_days,
+            clock=avatar_clock,
+            allowed_aspect_ratios=avatar_aspect_ratios,
+            seed_supported=avatar_seed_supported,
+        )
     process_lock = LocalProcessLock(app_settings.data_dir / ".worker.lock")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         process_lock.acquire()
         queue_started = False
+        avatar_queue_started = False
+        cleanup_stop = asyncio.Event()
+        cleanup_task: asyncio.Task[None] | None = None
         try:
             queue.start()
             queue_started = True
+            if configured_avatar_queue is not None:
+                configured_avatar_queue.start()
+                avatar_queue_started = True
+            if avatar_service is not None:
+                await _safe_avatar_cleanup(avatar_service, initial=True)
+                cleanup_task = asyncio.create_task(
+                    _run_avatar_cleanup(
+                        avatar_service,
+                        cleanup_stop,
+                        avatar_cleanup_interval_seconds,
+                    )
+                )
             yield
         finally:
+            cleanup_stop.set()
+            if cleanup_task is not None:
+                try:
+                    await cleanup_task
+                except Exception:
+                    _LOGGER.error(
+                        "O janitor de avatar falhou durante o encerramento; "
+                        "recursos continuarão sendo liberados."
+                    )
+            if avatar_queue_started:
+                try:
+                    configured_avatar_queue.shutdown()
+                except Exception:
+                    _LOGGER.error(
+                        "A fila de avatar falhou ao encerrar; os demais recursos "
+                        "continuarão sendo liberados."
+                    )
+            if configured_avatar_provider is not None:
+                try:
+                    await configured_avatar_provider.aclose()
+                except Exception:
+                    _LOGGER.error(
+                        "O provider de avatar falhou ao encerrar; os demais recursos "
+                        "continuarão sendo liberados."
+                    )
             if queue_started:
-                queue.shutdown()
-            process_lock.release()
+                try:
+                    queue.shutdown()
+                except Exception:
+                    _LOGGER.error(
+                        "A fila de síntese falhou ao encerrar; o lock ainda será liberado."
+                    )
+            try:
+                process_lock.release()
+            except Exception:
+                _LOGGER.error("O lock local falhou ao ser liberado durante o encerramento.")
 
     app = FastAPI(
         title="MeuSotaque",
@@ -96,6 +205,29 @@ def create_app(
         TrustedHostMiddleware,
         allowed_hosts=list(app_settings.trusted_hosts),
     )
+    if app_settings.avatar_video_enabled:
+        app.add_middleware(
+            AvatarBodyLimitMiddleware,
+            max_body_bytes=(
+                app_settings.avatar_max_image_bytes
+                + app_settings.avatar_max_audio_bytes
+                + 64 * 1024
+            ),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+        if request.url.path.startswith("/api/avatar-generations"):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": {
+                        "code": "AVATAR_REQUEST_INVALID",
+                        "message": "A solicitação de avatar possui campos inválidos.",
+                    }
+                },
+            )
+        return await request_validation_exception_handler(request, exc)
 
     @app.middleware("http")
     async def protect_local_api(request: Request, call_next: Any) -> Response:
@@ -121,6 +253,11 @@ def create_app(
     app.state.audio_processor = processor
     app.state.engine = voice_engine
     app.state.synthesis_queue = queue
+    if avatar_store is not None:
+        app.state.avatar_store = avatar_store
+        app.state.avatar_provider = configured_avatar_provider
+        app.state.avatar_queue = configured_avatar_queue
+        app.state.avatar_service = avatar_service
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -147,7 +284,33 @@ def create_app(
                 "max_seconds": processor.max_duration,
                 "max_upload_bytes": processor.max_upload_bytes,
             },
+            "avatar_video": {
+                "enabled": app_settings.avatar_video_enabled,
+                "provider": app_settings.avatar_provider,
+                "mock": app_settings.avatar_provider == "mock",
+                "access_mode": app_settings.avatar_access_mode,
+                "options": {
+                    "resolutions": list(RESOLUTIONS),
+                    "aspect_ratios": list(avatar_aspect_ratios),
+                    "seed_supported": avatar_seed_supported,
+                },
+                "limits": {
+                    "max_image_bytes": app_settings.avatar_max_image_bytes,
+                    "max_audio_bytes": app_settings.avatar_max_audio_bytes,
+                    "max_duration_seconds": app_settings.avatar_max_duration_seconds,
+                    "max_active_jobs": app_settings.avatar_max_active_jobs,
+                },
+            },
         }
+
+    if avatar_service is not None:
+        app.include_router(
+            create_avatar_router(
+                service=avatar_service,
+                max_image_bytes=app_settings.avatar_max_image_bytes,
+                max_audio_bytes=app_settings.avatar_max_audio_bytes,
+            )
+        )
 
     @app.post("/api/voices", status_code=status.HTTP_201_CREATED)
     def create_voice(
@@ -361,7 +524,7 @@ def create_app(
             headers={
                 "Content-Security-Policy": (
                     "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
-                    "form-action 'self'; object-src 'none'; img-src 'self' data:; "
+                    "form-action 'self'; object-src 'none'; img-src 'self' data: blob:; "
                     "media-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                     "connect-src 'self'"
                 ),
@@ -393,3 +556,24 @@ def _public_synthesis(synthesis: dict[str, Any]) -> dict[str, Any]:
         else None
     )
     return public
+
+
+async def _run_avatar_cleanup(
+    service: AvatarService, stop: asyncio.Event, interval_seconds: float
+) -> None:
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
+        except TimeoutError:
+            await _safe_avatar_cleanup(service, initial=False)
+
+
+async def _safe_avatar_cleanup(service: AvatarService, *, initial: bool) -> None:
+    try:
+        await asyncio.to_thread(service.cleanup_due)
+    except Exception:
+        stage = "inicial" if initial else "periódica"
+        _LOGGER.error(
+            "A limpeza %s de avatar falhou; uma nova tentativa será executada.",
+            stage,
+        )

@@ -26,6 +26,8 @@ Você escreve, escolhe o estado, confere a adaptação e manda a voz preparada l
 - exclusão da voz, da referência e dos áudios ligados a ela;
 - API documentada automaticamente em `/docs`;
 - interface responsiva, acessível e sem CDN nem dependência de frontend externa;
+- estúdio experimental de avatar falante, atrás de feature flag, com mock sem GPU e provider
+  HTTP preparado para LongCat-Video-Avatar 1.5;
 - testes de domínio, banco, áudio, DeepSeek, OmniVoice, worker e API.
 
 ## Uma decisão importante: preparar não é treinar
@@ -109,6 +111,22 @@ uv run meu-sotaque
 
 Upload, SQLite, DeepSeek e interface funcionam. A síntese ficará com status `failed` e explicará que falta instalar o extra `inference` até você rodar o comando completo.
 
+### Quero testar o fluxo de avatar sem GPU
+
+O mock percorre upload, validação, fila, histórico, player e retenção usando uma imagem estática
+com o áudio enviado. Ele é um teste técnico do produto e **não faz lipsync**:
+
+```dotenv
+MYVOICE_FEATURE_AVATAR_VIDEO_ENABLED=true
+MYVOICE_AVATAR_PROVIDER=mock
+MYVOICE_AVATAR_ACCESS_MODE=local
+```
+
+Reinicie a aplicação e a seção **Crie um avatar falante** aparecerá. A integração LongCat real
+usa um microserviço GPU separado; não instale suas dependências CUDA no ambiente do monólito.
+Veja [arquitetura, contrato e segurança](docs/avatar-video.md) e o
+[runbook operacional](docs/avatar-video-runbook.md).
+
 ## Como usar, passo a passo
 
 ### 1. Prepare a voz
@@ -160,6 +178,12 @@ O worker processa uma síntese por vez. Em CPU pode demorar; CUDA, Intel XPU e A
 | `MYVOICE_DATA_DIR` | `data` | Pasta do SQLite e dos áudios |
 | `MYVOICE_MAX_UPLOAD_MB` | `25` | Limite por upload |
 | `MYVOICE_TRUSTED_HOSTS` | hosts locais | Hosts aceitos; use seu domínio no Coolify |
+| `MYVOICE_FEATURE_AVATAR_VIDEO_ENABLED` | `false` | Monta a feature experimental de avatar |
+| `MYVOICE_AVATAR_PROVIDER` | `mock` | `mock` ou `longcat` |
+| `MYVOICE_AVATAR_ACCESS_MODE` | `local` | Único modo aceito neste release |
+| `MYVOICE_AVATAR_SERVICE_URL` | — | Serviço LongCat interno; HTTPS fora de loopback |
+| `MYVOICE_AVATAR_SERVICE_API_KEY` | — | Bearer interno, somente no backend |
+| `MYVOICE_AVATAR_RETENTION_DAYS` | `7` | Prazo dos assets de avatar |
 
 No Apple Silicon, rode nativamente para usar MPS. O Docker Desktop não entrega MPS para um container Linux. Numa máquina NVIDIA, use `MYVOICE_DEVICE=cuda:0` se não quiser a detecção automática. O comando local recusa bind em rede; o Dockerfile é a exceção controlada para rodar atrás do proxy do Coolify.
 
@@ -194,7 +218,10 @@ No Coolify, selecione o commit anterior na aba de deploys e faça um redeploy. N
 data/
 ├── myvoice.sqlite3       # perfis, textos, adaptações, jobs, logs e histórico
 ├── voices/               # referências normalizadas
-└── outputs/              # leituras geradas em WAV
+├── outputs/              # leituras geradas em WAV
+└── avatar/
+    ├── inputs/           # imagens PNG e áudios WAV normalizados
+    └── outputs/          # vídeos MP4 privados
 ```
 
 O SQLite usa `foreign_keys`, `busy_timeout` e modo WAL. As pastas de dados são criadas com permissão `0700`, e banco, WAVs e `.env` ficam em `0600` no macOS/Linux. Para fazer backup, pare o servidor e copie a pasta `data/` inteira. A chave do DeepSeek fica no `.env`, que já está no `.gitignore` e não entra no repositório.
@@ -215,6 +242,12 @@ O SQLite usa `foreign_keys`, `busy_timeout` e modo WAL. As pastas de dados são 
 | `GET` | `/api/syntheses/{id}` | Consulta o status |
 | `GET` | `/api/syntheses/{id}/logs` | Lista os registros locais da geração |
 | `GET` | `/api/syntheses/{id}/audio` | Entrega o WAV pronto |
+| `POST` | `/api/avatar-generations` | Valida e enfileira um avatar, quando habilitado |
+| `GET` | `/api/avatar-generations` | Lista o histórico de avatar |
+| `GET` | `/api/avatar-generations/{id}` | Consulta status e resultado |
+| `POST` | `/api/avatar-generations/{id}/cancel` | Solicita cancelamento |
+| `POST` | `/api/avatar-generations/{id}/retry` | Repete job falho/cancelado |
+| `GET` | `/api/avatar-generations/{id}/video` | Entrega o MP4 pronto e não expirado |
 
 Veja os schemas e teste as rotas em [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
@@ -241,7 +274,11 @@ FastAPI ───────► SQLite (WAL)
    │
    ├── texto ─────► DeepSeek V4 Flash
    │
-   └── worker único ─► OmniVoice ─► WAV local
+   ├── worker único ─► OmniVoice ─► WAV local
+   │
+   └── fila de avatar ─► AvatarVideoProvider
+                          ├── mock ─► MP4 técnico local
+                          └── LongCat HTTP ─► serviço GPU isolado
 ```
 
 É um monólito modular local-first: não precisa de Redis, PostgreSQL nem serviço de armazenamento. A fila usa o SQLite para recuperar trabalhos que ficaram como `processing` se o processo for interrompido.
@@ -251,6 +288,9 @@ FastAPI ───────► SQLite (WAL)
 - **Fica local:** amostra de voz, transcrição, SQLite, checkpoint e áudios gerados.
 - **Vai ao DeepSeek:** estado escolhido e texto enviado para adaptação.
 - **Não vai ao DeepSeek:** áudio, perfil de voz, WAV gerado e chave em resposta de API.
+- **Avatar com mock:** imagem, áudio normalizado e MP4 ficam no filesystem privado local.
+- **Avatar com LongCat:** imagem e áudio vão apenas ao serviço GPU interno configurado; não vão
+  para Hugging Face Spaces nem provider externo por padrão.
 - o servidor aceita somente loopback local e valida `Host`/`Origin` nas ações que mudam dados;
 - este MVP não oferece modo público; se um dia você for expor algo parecido, faça outro deploy com autenticação, HTTPS, rate limiting e isolamento por usuário;
 - apague um perfil pela interface quando não precisar mais dele.
@@ -263,8 +303,10 @@ Preste atenção aqui antes de uso comercial:
 - o card oficial informa condições próprias para os pesos pré-treinados, incluindo uso não comercial em sua descrição atual;
 - o tokenizer de áudio incluído possui a **Boson Higgs Audio 2 Community License**, com obrigações de atribuição e condição adicional para produtos acima do limite de usuários definido por ela;
 - o DeepSeek tem termos e cobrança próprios da plataforma.
+- o código e os pesos oficiais do LongCat-Video-Avatar 1.5 são MIT; isso não concede direitos
+  sobre marcas/patentes e não elimina as obrigações de consentimento, privacidade e segurança.
 
-Confira sempre as versões atuais no [repositório do OmniVoice](https://github.com/k2-fsa/OmniVoice), no [modelo oficial](https://huggingface.co/k2-fsa/OmniVoice), na [licença do tokenizer](https://huggingface.co/k2-fsa/OmniVoice/blob/main/audio_tokenizer/LICENSE) e na [documentação do DeepSeek](https://api-docs.deepseek.com/).
+Confira sempre as versões atuais no [repositório do OmniVoice](https://github.com/k2-fsa/OmniVoice), no [modelo oficial](https://huggingface.co/k2-fsa/OmniVoice), na [licença do tokenizer](https://huggingface.co/k2-fsa/OmniVoice/blob/main/audio_tokenizer/LICENSE), na [documentação do DeepSeek](https://api-docs.deepseek.com/) e no [LongCat-Video oficial](https://github.com/meituan-longcat/LongCat-Video).
 
 ## Resolução de aperreios
 

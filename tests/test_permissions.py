@@ -37,3 +37,10 @@ def test_keeps_local_data_private_to_the_current_user(tmp_path) -> None:
     assert stat.S_IMODE(settings.voices_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE(settings.outputs_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE(settings.database_path.stat().st_mode) == 0o600
+
+
+def test_container_does_not_trust_arbitrary_forwarded_client_addresses() -> None:
+    dockerfile = (__import__("pathlib").Path(__file__).parents[1] / "Dockerfile").read_text()
+
+    assert '"--forwarded-allow-ips", "*"' not in dockerfile
+    assert "ENV FORWARDED_ALLOW_IPS=127.0.0.1" in dockerfile

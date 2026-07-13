@@ -1,0 +1,25 @@
+services:
+  avatar-service:
+    build:
+      context: .
+      args:
+        LONGCAT_GIT_REF: 6b3f4b8582a8bc3f20f795735f5383716c4ba794
+    env_file:
+      - .env
+    environment:
+      AVATAR_SERVICE_BACKEND: longcat
+    ports:
+      - "127.0.0.1:8010:8010"
+    volumes:
+      - avatar-service-data:/data
+      - ./models:/models:ro
+    gpus: all
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    shm_size: "16gb"
+
+volumes:
+  avatar-service-data:

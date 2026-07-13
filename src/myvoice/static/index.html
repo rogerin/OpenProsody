@@ -12,6 +12,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/static/styles.css">
     <script src="/static/app.js" defer></script>
+    <script src="/static/avatar.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
@@ -388,6 +389,138 @@
               </details>
             </div>
           </div>
+        </section>
+
+        <section class="studio-section avatar-studio" id="avatar-video" data-avatar-feature hidden
+          aria-labelledby="avatar-title"
+        >
+          <div class="section-heading">
+            <div class="step-number" aria-hidden="true">04</div>
+            <div>
+              <p class="eyebrow">Imagem e voz em movimento</p>
+              <h2 id="avatar-title">Crie um avatar falante</h2>
+              <p>Combine uma foto autorizada com um áudio curto. A geração acontece em segundo plano.</p>
+            </div>
+          </div>
+
+          <div class="avatar-layout">
+            <form class="panel avatar-form" id="avatar-form" novalidate>
+              <div class="panel-heading">
+                <div>
+                  <h3>Nova geração</h3>
+                  <p>Use uma foto frontal e um áudio claro, sem outras vozes.</p>
+                </div>
+                <span class="local-chip">arquivos privados</span>
+              </div>
+
+              <div class="avatar-upload-grid">
+                <div class="field">
+                  <label for="avatar-image">Imagem de referência</label>
+                  <input id="avatar-image" name="image" type="file" accept="image/jpeg,image/png,image/webp" required>
+                  <p class="field-help" id="avatar-image-help">JPEG, PNG ou WebP. Prefira uma única pessoa olhando para a câmera.</p>
+                  <div class="avatar-image-preview" id="avatar-image-preview" hidden>
+                    <img id="avatar-image-preview-content" alt="Prévia da imagem selecionada">
+                    <button class="text-button" id="avatar-image-remove" type="button">Remover imagem</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="avatar-audio">Áudio para o avatar</label>
+                  <input id="avatar-audio" name="audio" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.webm,.mp4" required>
+                  <p class="field-help" id="avatar-audio-help">A duração do vídeo acompanha o áudio, dentro do limite informado.</p>
+                  <div class="avatar-audio-preview" id="avatar-audio-preview" hidden>
+                    <audio id="avatar-audio-player" controls preload="metadata" aria-label="Prévia do áudio do avatar"></audio>
+                    <span id="avatar-audio-duration">Duração aguardando leitura</span>
+                    <button class="text-button" id="avatar-audio-remove" type="button">Remover áudio</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="avatar-prompt">Orientação de movimento <span class="optional-label">opcional</span></label>
+                <textarea id="avatar-prompt" name="prompt" rows="3" maxlength="1000" placeholder="Ex.: Movimento natural, olhando para a câmera"></textarea>
+              </div>
+
+              <div class="avatar-settings-grid">
+                <div class="field">
+                  <label for="avatar-aspect-ratio">Enquadramento</label>
+                  <div class="select-wrap">
+                    <select id="avatar-aspect-ratio" name="aspect_ratio">
+                      <option value="1:1">Quadrado · 1:1</option>
+                      <option value="9:16">Vertical · 9:16</option>
+                      <option value="16:9">Horizontal · 16:9</option>
+                    </select>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5H7Z"/></svg>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="avatar-resolution">Resolução</label>
+                  <div class="select-wrap">
+                    <select id="avatar-resolution" name="resolution">
+                      <option value="480p">480p</option>
+                      <option value="720p" selected>720p</option>
+                    </select>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5H7Z"/></svg>
+                  </div>
+                </div>
+                <div class="field" id="avatar-seed-field">
+                  <label for="avatar-seed">Seed <span class="optional-label">opcional</span></label>
+                  <input id="avatar-seed" name="seed" type="number" min="0" max="4294967295" inputmode="numeric" placeholder="Aleatória">
+                </div>
+              </div>
+
+              <label class="consent-check" for="avatar-consent">
+                <input id="avatar-consent" name="consent" type="checkbox" required>
+                <span>
+                  <strong>Tenho autorização para usar esta imagem e este áudio</strong>
+                  <small>Não usarei a ferramenta para fraude, falsificação de identidade ou violação de direitos.</small>
+                </span>
+              </label>
+
+              <button class="button button-primary button-wide" type="submit" id="avatar-submit">
+                Gerar vídeo de avatar
+              </button>
+              <p class="synthesis-hint" id="avatar-form-hint" role="status" aria-live="polite"></p>
+            </form>
+
+            <aside class="panel avatar-result" id="avatar-current" role="region" aria-labelledby="avatar-current-title">
+              <div class="panel-heading">
+                <div>
+                  <p class="eyebrow">Geração atual</p>
+                  <h3 id="avatar-current-title">Nenhum vídeo em andamento</h3>
+                </div>
+              </div>
+              <div id="avatar-current-announcement" role="status" aria-live="polite" aria-atomic="true">
+                <span class="status-badge" id="avatar-current-status">Aguardando</span>
+                <p id="avatar-current-description">Preencha os campos ao lado para começar.</p>
+              </div>
+              <div class="avatar-progress" id="avatar-progress" hidden>
+                <progress id="avatar-progress-bar" max="100"></progress>
+                <span id="avatar-progress-label">Em processamento</span>
+              </div>
+              <video id="avatar-video-player" controls preload="metadata" hidden aria-label="Vídeo de avatar gerado"></video>
+              <p class="job-error" id="avatar-error" hidden></p>
+              <div class="avatar-current-actions" id="avatar-current-actions"></div>
+            </aside>
+          </div>
+
+          <section class="avatar-history-section" aria-labelledby="avatar-history-title">
+            <div class="history-heading">
+              <div>
+                <p class="eyebrow">Guardado nesta máquina</p>
+                <h3 id="avatar-history-title">Histórico de avatares</h3>
+              </div>
+              <button class="button button-secondary button-small" type="button" id="avatar-history-refresh">Atualizar</button>
+            </div>
+            <div class="history-loading" id="avatar-history-loading" role="status" hidden>
+              <span class="spinner" aria-hidden="true"></span> Carregando avatares…
+            </div>
+            <div class="empty-state history-empty" id="avatar-history-empty">
+              <strong>Seu primeiro avatar aparecerá aqui</strong>
+              <p>O histórico mostra etapas reais informadas pelo serviço.</p>
+            </div>
+            <div class="avatar-history" id="avatar-history" aria-live="polite"></div>
+          </section>
         </section>
 
         <section class="history-section" id="historico" aria-labelledby="history-title">

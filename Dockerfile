@@ -44,6 +44,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     XDG_CACHE_HOME=/data/cache \
     HF_HUB_DISABLE_TELEMETRY=1
 
+ENV FORWARDED_ALLOW_IPS=127.0.0.1
+
 WORKDIR /app
 
 RUN apt-get update \
@@ -63,4 +65,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).read()"
 
 ENTRYPOINT ["tini", "--"]
-CMD ["uvicorn", "myvoice.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "myvoice.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
