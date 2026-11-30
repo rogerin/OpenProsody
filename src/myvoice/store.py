@@ -68,8 +68,14 @@ class SQLiteStore:
 
                 CREATE INDEX IF NOT EXISTS idx_syntheses_created_at
                     ON syntheses(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_syntheses_history
+                    ON syntheses(created_at DESC, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_syntheses_status
                     ON syntheses(status);
+                CREATE INDEX IF NOT EXISTS idx_syntheses_voice_created
+                    ON syntheses(voice_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_syntheses_voice_status
+                    ON syntheses(voice_id, status);
                 CREATE INDEX IF NOT EXISTS idx_synthesis_events_timeline
                     ON synthesis_events(synthesis_id, id);
                 """
@@ -237,6 +243,19 @@ class SQLiteStore:
                 (voice_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def has_active_syntheses_for_voice(self, voice_id: str) -> bool:
+        """Return whether a voice still has queued or processing work."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM syntheses
+                WHERE voice_id = ? AND status IN ('queued', 'processing')
+                LIMIT 1
+                """,
+                (voice_id,),
+            ).fetchone()
+        return row is not None
 
     def append_synthesis_event(
         self, synthesis_id: str, *, level: str, message: str
