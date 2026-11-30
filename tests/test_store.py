@@ -41,13 +41,80 @@ def test_uses_composite_index_for_voice_history(tmp_path) -> None:
                 EXPLAIN QUERY PLAN
                 SELECT * FROM syntheses
                 WHERE voice_id = ?
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid DESC
                 """,
                 ("voice-1",),
             )
             for column in row
         )
     assert "idx_syntheses_voice_created" in voice_plan
+
+
+def test_voice_history_preserves_insertion_order_for_equal_timestamps(tmp_path) -> None:
+    from myvoice.store import SQLiteStore
+
+    store = SQLiteStore(tmp_path / "myvoice.sqlite3")
+    store.initialize()
+    voice = store.create_voice(
+        name="Voz ordenada",
+        transcript="Texto",
+        reference_path="/tmp/reference.wav",
+        reference_sha256="b" * 64,
+        duration_seconds=4.0,
+    )
+    first = store.create_synthesis(
+        voice_id=voice["id"],
+        adaptation_id=None,
+        state_code=None,
+        original_text="Primeira",
+        spoken_text="Primeira",
+        speed=1.0,
+        steps=16,
+    )
+    second = store.create_synthesis(
+        voice_id=voice["id"],
+        adaptation_id=None,
+        state_code=None,
+        original_text="Segunda",
+        spoken_text="Segunda",
+        speed=1.0,
+        steps=16,
+    )
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute(
+            "UPDATE syntheses SET created_at = ? WHERE id IN (?, ?)",
+            ("2026-01-01T00:00:00.000+00:00", first["id"], second["id"]),
+        )
+
+    assert [item["id"] for item in store.list_syntheses_for_voice(voice["id"])] == [
+        second["id"],
+        first["id"],
+    ]
+
+
+def test_uses_composite_index_for_active_voice_jobs(tmp_path) -> None:
+    from myvoice.store import SQLiteStore
+
+    database_path = tmp_path / "myvoice.sqlite3"
+    SQLiteStore(database_path).initialize()
+
+    with sqlite3.connect(database_path) as connection:
+        plan = " ".join(
+            str(column)
+            for row in connection.execute(
+                """
+                EXPLAIN QUERY PLAN
+                SELECT 1 FROM syntheses
+                WHERE voice_id = ? AND status IN ('queued', 'processing')
+                LIMIT 1
+                """,
+                ("voice-1",),
+            )
+            for column in row
+        )
+
+    assert "idx_syntheses_voice_status" in plan
+    assert "voice_id=? AND status=?" in plan
 
 
 def test_uses_composite_index_for_global_history(tmp_path) -> None:

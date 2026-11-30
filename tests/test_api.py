@@ -58,6 +58,28 @@ def _reference_wav(duration: float = 4.0) -> bytes:
     return output.getvalue()
 
 
+def test_does_not_close_an_injected_regional_adapter(tmp_path) -> None:
+    from myvoice.api import create_app
+
+    class CloseAwareAdapter(_FakeAdapter):
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    adapter = CloseAwareAdapter()
+    app = create_app(
+        settings=_settings(tmp_path),
+        regional_adapter=adapter,
+        synthesis_queue=_NoopQueue(),
+    )
+
+    with TestClient(app):
+        pass
+
+    assert adapter.closed is False
+
+
 def test_reports_local_capabilities_and_northeastern_states(tmp_path) -> None:
     try:
         spec = find_spec("myvoice.api")

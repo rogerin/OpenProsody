@@ -76,6 +76,7 @@ def create_app(
 
     store = SQLiteStore(app_settings.database_path)
     store.initialize()
+    owns_regional_adapter = regional_adapter is None
     adapter = regional_adapter or DeepSeekAdapter(
         api_key=app_settings.deepseek_api_key,
         base_url=app_settings.deepseek_base_url,
@@ -191,7 +192,7 @@ def create_app(
                         "A fila de síntese falhou ao encerrar; o lock ainda será liberado."
                     )
             close_adapter = getattr(adapter, "close", None)
-            if callable(close_adapter):
+            if owns_regional_adapter and callable(close_adapter):
                 try:
                     close_adapter()
                 except Exception:

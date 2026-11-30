@@ -73,7 +73,9 @@ class SQLiteStore:
                 CREATE INDEX IF NOT EXISTS idx_syntheses_status
                     ON syntheses(status);
                 CREATE INDEX IF NOT EXISTS idx_syntheses_voice_created
-                    ON syntheses(voice_id, created_at DESC, id DESC);
+                    ON syntheses(voice_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_syntheses_voice_status
+                    ON syntheses(voice_id, status);
                 CREATE INDEX IF NOT EXISTS idx_synthesis_events_timeline
                     ON synthesis_events(synthesis_id, id);
                 """
@@ -236,7 +238,7 @@ class SQLiteStore:
                 """
                 SELECT * FROM syntheses
                 WHERE voice_id = ?
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid DESC
                 """,
                 (voice_id,),
             ).fetchall()
