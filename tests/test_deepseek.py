@@ -35,6 +35,20 @@ def test_adapts_text_with_deepseek_v4_flash_and_safety_prompt() -> None:
     assert adapter.model == "deepseek-v4-flash"
 
 
+def test_only_closes_http_clients_owned_by_the_adapter() -> None:
+    from myvoice.deepseek import DeepSeekAdapter
+
+    injected_client = httpx.Client(transport=httpx.MockTransport(lambda _request: None))
+    adapter = DeepSeekAdapter(api_key="test-key", client=injected_client)
+    adapter.close()
+    assert injected_client.is_closed is False
+    injected_client.close()
+
+    owned_adapter = DeepSeekAdapter(api_key="test-key")
+    owned_adapter.close()
+    assert owned_adapter._client.is_closed is True
+
+
 def test_reports_missing_credentials_without_making_a_request() -> None:
     import pytest
 

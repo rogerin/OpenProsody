@@ -190,6 +190,14 @@ def create_app(
                     _LOGGER.error(
                         "A fila de síntese falhou ao encerrar; o lock ainda será liberado."
                     )
+            close_adapter = getattr(adapter, "close", None)
+            if callable(close_adapter):
+                try:
+                    close_adapter()
+                except Exception:
+                    _LOGGER.error(
+                        "O adaptador regional falhou ao encerrar; o lock ainda será liberado."
+                    )
             try:
                 process_lock.release()
             except Exception:
@@ -374,12 +382,12 @@ def create_app(
         voice = store.get_voice(voice_id)
         if voice is None:
             raise HTTPException(status_code=404, detail="Voz não encontrada")
-        voice_syntheses = store.list_syntheses_for_voice(voice_id)
-        if any(item["status"] in {"queued", "processing"} for item in voice_syntheses):
+        if store.has_active_syntheses_for_voice(voice_id):
             raise HTTPException(
                 status_code=409,
                 detail="Espere a fila desta voz terminar antes de excluir",
             )
+        voice_syntheses = store.list_syntheses_for_voice(voice_id)
         synthesis_outputs = [item["output_path"] for item in voice_syntheses if item["output_path"]]
         if not store.delete_voice(voice_id):
             raise HTTPException(

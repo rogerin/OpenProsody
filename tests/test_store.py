@@ -27,6 +27,53 @@ def test_initializes_local_sqlite_schema(tmp_path) -> None:
     assert journal_mode == "wal"
 
 
+def test_uses_composite_index_for_voice_history(tmp_path) -> None:
+    from myvoice.store import SQLiteStore
+
+    database_path = tmp_path / "myvoice.sqlite3"
+    SQLiteStore(database_path).initialize()
+
+    with sqlite3.connect(database_path) as connection:
+        voice_plan = " ".join(
+            str(column)
+            for row in connection.execute(
+                """
+                EXPLAIN QUERY PLAN
+                SELECT * FROM syntheses
+                WHERE voice_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                ("voice-1",),
+            )
+            for column in row
+        )
+    assert "idx_syntheses_voice_created" in voice_plan
+
+
+def test_uses_composite_index_for_global_history(tmp_path) -> None:
+    from myvoice.store import SQLiteStore
+
+    database_path = tmp_path / "myvoice.sqlite3"
+    SQLiteStore(database_path).initialize()
+
+    with sqlite3.connect(database_path) as connection:
+        plan = " ".join(
+            str(column)
+            for row in connection.execute(
+                """
+                EXPLAIN QUERY PLAN
+                SELECT * FROM syntheses
+                ORDER BY created_at DESC, id DESC
+                LIMIT 25
+                """
+            )
+            for column in row
+        )
+
+    assert "idx_syntheses_history" in plan
+    assert "TEMP B-TREE" not in plan
+
+
 def test_persists_lists_and_deletes_a_voice_profile(tmp_path) -> None:
     from myvoice.store import SQLiteStore
 
@@ -48,6 +95,7 @@ def test_persists_lists_and_deletes_a_voice_profile(tmp_path) -> None:
     assert voice["consented_at"].endswith("Z")
     assert store.get_voice(voice["id"]) == voice
     assert store.list_voices() == [voice]
+    assert store.has_active_syntheses_for_voice(voice["id"]) is False
     assert store.delete_voice(voice["id"]) is True
     assert store.get_voice(voice["id"]) is None
     assert store.delete_voice(voice["id"]) is False
@@ -116,6 +164,34 @@ def test_tracks_a_synthesis_from_queue_to_completion(tmp_path) -> None:
     assert completed["output_path"].endswith("result.wav")
     assert store.get_synthesis(synthesis["id"]) == completed
     assert store.list_syntheses(limit=10) == [completed]
+    assert store.has_active_syntheses_for_voice(voice["id"]) is False
+
+
+def test_detects_active_syntheses_for_a_voice(tmp_path) -> None:
+    from myvoice.store import SQLiteStore
+
+    store = SQLiteStore(tmp_path / "myvoice.sqlite3")
+    store.initialize()
+    voice = store.create_voice(
+        name="Voz ativa",
+        transcript="Minha transcrição.",
+        reference_path=str(tmp_path / "reference.wav"),
+        reference_sha256="a" * 64,
+        duration_seconds=4.0,
+    )
+    synthesis = store.create_synthesis(
+        voice_id=voice["id"],
+        adaptation_id=None,
+        state_code="CE",
+        original_text="Estou aqui.",
+        spoken_text="Tô aqui.",
+        speed=1.0,
+        steps=16,
+    )
+
+    assert store.has_active_syntheses_for_voice(voice["id"]) is True
+    store.update_synthesis_status(synthesis["id"], status="completed")
+    assert store.has_active_syntheses_for_voice(voice["id"]) is False
 
 
 def test_persists_ordered_private_progress_events_for_a_synthesis(tmp_path) -> None:

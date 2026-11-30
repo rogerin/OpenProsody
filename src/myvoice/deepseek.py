@@ -25,7 +25,13 @@ class DeepSeekAdapter:
         self.api_key = (api_key or "").strip()
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=httpx.Timeout(45, connect=10))
+
+    def close(self) -> None:
+        """Release the HTTP connection pool when this adapter owns it."""
+        if self._owns_client:
+            self._client.close()
 
     @property
     def available(self) -> bool:
